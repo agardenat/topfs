@@ -74,6 +74,7 @@ topfs --until 2025-01-01 /data # fichiers plus vieux que le 1er janvier 2025
 topfs --since 2025-01-01 --until 2025-07-01 /data   # fenêtre entre deux dates
 topfs --older-than 90d /data   # fichiers dont la dernière modification remonte à plus de 90 jours
 topfs -L 2 /data               # détail limité à 2 niveaux, tailles réelles cumulées
+topfs -x /                     # uniquement le FS racine, sans les sous-montages
 topfs hdfs:///user/data        # scan HDFS via le client hdfs
 topfs abfs://container@account/path   # scan Azure Blob Storage
 ```
@@ -92,6 +93,7 @@ Le scan est incrémental et l'affichage se rafraîchit en continu. `Ctrl-C` inte
 | `--since` | `-S`, `--newer-than` | | Ne compte que les fichiers modifiés **à partir de** cet instant (borne incluse). |
 | `--until` | `-U`, `--older-than` | | Ne compte que les fichiers modifiés **strictement avant** cet instant. |
 | `--max-depth` | `-L` | | Limite le détail aux N premiers niveaux sous `PATH` (N ≥ 1). Le scan reste complet : le contenu plus profond est cumulé dans son ancêtre de niveau N. |
+| `--one-file-system` | `-x` | `false` | Reste sur le système de fichiers de `PATH` : les sous-montages (NFS, tmpfs, bind…) ne sont pas parcourus, comme `du -x`. Chemins locaux uniquement. |
 | `--slack` | | | Envoie le résultat à une URL de webhook Slack (désactive l'affichage temps réel). Sans valeur, écrit un format compatible Slack sur stdout. |
 | `--message` | `-m` | | Message d'en-tête à inclure dans la sortie Slack. |
 | `--help` | `-h` | | Affiche l'aide. |
@@ -162,6 +164,7 @@ En mode Slack, l'affichage temps réel est désactivé ; le scan s'exécute puis
 
 - Scan local parallèle via `jwalk` (un pool Rayon par cœur CPU). Seuls les répertoires sont conservés en mémoire (taille et nombre de fichiers agrégés dans une `DashMap` concurrente) ; pour les fichiers, seul le top-N est gardé. La mémoire dépend donc du nombre de répertoires, pas du nombre de fichiers.
 - Avec `--max-depth N`, seuls les répertoires de profondeur ≤ N sont stockés ; ceux plus profonds alimentent directement leur ancêtre de niveau N.
+- Avec `--one-file-system`, le `st_dev` de `PATH` sert de référence : tout répertoire (ou fichier bind-monté) dont le `st_dev` diffère est ignoré, et le walker ne descend pas dedans.
 - Après le scan, le top-N final est enrichi avec la date de modification.
 - Pendant le scan, l'affichage temps réel est limité à la hauteur du terminal ; l'arbre complet est affiché à la fin.
 - L'affichage compacte les chaînes de répertoires à enfant unique (`a/b/c`) et tronque proprement les lignes trop longues pour le terminal.

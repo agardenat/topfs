@@ -59,6 +59,11 @@ struct Cli {
           value_parser = clap::value_parser!(u32).range(1..))]
     max_depth: Option<u32>,
 
+    /// Stay on the filesystem of PATH: do not descend into directories that are
+    /// mount points of other filesystems (like `du -x`). Local paths only
+    #[arg(short = 'x', long = "one-file-system", default_value_t = false)]
+    one_file_system: bool,
+
     /// Send results to a Slack webhook URL (disables real-time display).
     /// If URL is empty, outputs Slack-compatible format to stdout.
     #[arg(long = "slack", num_args = 0..=1, default_missing_value = "")]
@@ -443,6 +448,7 @@ fn walker_local(
     apparent: bool,
     range: TimeRange,
     max_depth: Option<usize>,
+    root_dev: Option<u64>,
 ) {
     let store_cb = Arc::clone(&store);
     let scanned_cb = Arc::clone(&scanned);
@@ -474,6 +480,9 @@ fn walker_local(
                     continue;
                 }
                 let Ok(meta) = child.metadata() else { continue };
+                if root_dev.is_some_and(|d| meta_dev(&meta) != d) {
+                    continue;
+                }
 
                 if range.is_active() {
                     match mtime_secs(&meta) {
@@ -529,7 +538,12 @@ fn walker_local(
                 store_cb.add_to_ancestors(anchor.parent(), &root_cb, dir_size, dir_files);
             }
 
-            children.retain(|c| matches!(c, Ok(c) if c.file_type().is_dir()));
+            children.retain(|c| match c {
+                Ok(c) if c.file_type().is_dir() => root_dev.map_or(true, |d| {
+                    c.metadata().map_or(true, |m| meta_dev(&m) == d)
+                }),
+                _ => false,
+            });
         });
 
     for entry in walker {
@@ -539,6 +553,17 @@ fn walker_local(
         let _ = entry;
     }
 }
+#[cfg(unix)]
+fn meta_dev(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.dev()
+}
+
+#[cfg(not(unix))]
+fn meta_dev(_meta: &std::fs::Metadata) -> u64 {
+    0
+}
+
 // ─── Remote walker using `hdfs dfs` CLI (Kerberos-aware, supports hdfs:// and abfs://) ──
 
 fn walker_hdfs_cli(
@@ -1188,6 +1213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .label()
             .into_iter()
             .chain(max_depth.map(|d| format!("depth <= {}", d)))
+            .chain((cli.one_file_system && !is_remote).then(|| "one filesystem".to_string()))
             .collect();
         (!parts.is_empty()).then(|| parts.join(", "))
     };
@@ -1214,6 +1240,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         std::fs::canonicalize(&path_str)?
     };
+    let root_dev = if cli.one_file_system && !is_remote {
+        Some(meta_dev(&std::fs::metadata(&root)?))
+    } else {
+        None
+    };
 
     let walker_handle = {
         let store = Arc::clone(&store);
@@ -1229,7 +1260,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let result = if is_remote_path(&path) {
                 walker_hdfs_cli(&path, store, running, scanned, range, max_depth)
             } else {
-                walker_local(root_clone, store, running, scanned, apparent, range, max_depth);
+                walker_local(root_clone, store, running, scanned, apparent, range, max_depth, root_dev);
                 Ok(())
             };
             if let Err(e) = result {
